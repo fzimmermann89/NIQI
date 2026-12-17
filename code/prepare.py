@@ -2,8 +2,8 @@
 """Prepare rotated or translated stack k-space and ECG timing for reconstruction.
 
 Read ISMRMRD files from input/ismrmrd/ and ECG recordings from input/ecgFiles/.
-Compress the coils and export KData to --output. Acquisition settings are in
-CONFIG. The reconstruction script centers the geometry."""
+Compress the coils, correct slice phase and export KData to --output.
+The reconstruction script centers the geometry."""
 
 import argparse
 import json
@@ -25,6 +25,7 @@ class Config:
     spokes: int = 456
     inversion_delay_s: float = 0.020
     compressed_coils: int = 8
+    slice_phase_deg_per_mm: float = 0.731149207123349
     matrix_size: int = 480
     field_of_view_m: float = 0.64
 
@@ -114,6 +115,16 @@ def read_ecg(fnecg, mrtime):
     return (phase, ecg_at_acq)
 
 
+def correct_slice_phase(k: KData):
+    """Remove the protocol-specific phase ramp from uncorrected k-space in place."""
+    # Project scanner positions before centering. Subtract only one common
+    # phase to preserve the offsets between different slice orientations.
+    acq = k.header.acq_info
+    offset_mm = acq.orientation(acq.position, inverse=True).z * 1000
+    phase = torch.deg2rad((offset_mm - offset_mm.mean()) * CONFIG.slice_phase_deg_per_mm)
+    k.data.mul_(torch.exp(-1j * phase))
+
+
 def load_data(path: Path):
     ismrmrd_path = path / "ismrmrd"
     datafiles = sort_human(ismrmrd_path.glob("*.h5"))
@@ -195,6 +206,7 @@ def load_data(path: Path):
     k.header.acq_info.user.float2 = walltime
     k.header.trajectory = "radial"
     k = k.compress_coils(CONFIG.compressed_coils)
+    correct_slice_phase(k)
     return k
 
 
